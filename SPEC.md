@@ -537,3 +537,35 @@ These are explicitly out of scope for the initial build but worth considering la
 - **Reminders** — "Want me to send you a reminder 30 minutes before?"
 - **Call transcription logging** — persist conversation logs for debugging.
 - **Multiple STT/TTS providers** — experiment with ElevenLabs, Deepgram, etc. via ConversationRelay config.
+
+---
+
+## TODO (Production Hardening)
+
+- [x] **WebSocket trust boundary**
+  - Verify Twilio request signatures on HTTP webhooks.
+  - Require a short-lived, one-time signed session token in `<ConversationRelay>` custom parameters and validate it on `setup` before processing prompts.
+  - Reject/reap sessions that do not complete setup token validation quickly.
+
+- [x] **Token security**
+  - Encrypt Google access/refresh tokens at rest (AES-256-GCM using an app-managed key).
+  - Store OAuth link tokens as hashes (SHA-256), not raw values.
+  - Rotate/reissue link tokens on each onboarding/re-auth flow and expire after 15 minutes.
+
+- [x] **Horizontal scalability**
+  - Replace process-local conversation state with Redis-backed session storage (TTL-based), with optional local-memory fallback only for dev.
+  - Ensure session cleanup is safe across multiple instances.
+
+- [x] **OAuth robustness**
+  - Use `access_type=offline`, `prompt=consent`, and `include_granted_scopes=true`.
+  - Use narrowly-scoped permissions needed for event CRUD + timezone retrieval.
+  - Treat refresh failures as re-auth required and trigger secure SMS re-link flow.
+
+- [x] **Reliability SLOs and control loops**
+  - Define and enforce latency budgets for voice turns (e.g., target p50/p95).
+  - Add bounded retry/backoff for Anthropic and Google API calls.
+  - Enforce max tool-loop iterations to prevent runaway loops.
+
+- [x] **Idempotency and duplicate protection**
+  - Deduplicate Twilio webhook deliveries by stable idempotency keys.
+  - Deduplicate tool execution by `tool_use_id` within a call session and return cached tool results on retries.
