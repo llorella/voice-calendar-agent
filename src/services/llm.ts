@@ -11,6 +11,7 @@ import {
 
 const MODEL = "claude-sonnet-4-5-20250929";
 const MAX_HISTORY_MESSAGES = 40;
+const WRITE_TOOLS = new Set(["create_event", "update_event", "delete_event"]);
 
 type ToolUseBlock = {
   id: string;
@@ -19,8 +20,8 @@ type ToolUseBlock = {
   type: "tool_use";
 };
 
-function buildSystemPrompt(timezone: string): string {
-  return [
+function buildSystemPrompt(timezone: string, isFirstTurn: boolean): string {
+  const lines = [
     "You are a helpful voice-based calendar assistant. The user is calling you on the phone to manage their Google Calendar.",
     "",
     "Keep responses short and conversational. Aim for one or two sentences.",
@@ -34,8 +35,17 @@ function buildSystemPrompt(timezone: string): string {
     "If any tool fails, explain simply and suggest a concrete next step.",
     "",
     `Current date/time: ${new Date().toISOString()}`,
-    `User timezone: ${timezone}`,
-  ].join("\n");
+    `User's calendar timezone: ${timezone}`,
+  ];
+
+  if (isFirstTurn) {
+    lines.push(
+      "",
+      `The user's Google Calendar is set to ${timezone}. On your first response, briefly confirm this is still correct (e.g. "Just checking — are you still in Pacific time?"). If the user says they're in a different timezone, use that timezone for all scheduling in this call. Keep the confirmation very brief and natural — weave it into your greeting or first reply, don't make it a separate question.`
+    );
+  }
+
+  return lines.join("\n");
 }
 
 function extractAssistantText(response: Anthropic.Messages.Message, endCall = false): string {
@@ -70,6 +80,41 @@ async function callAnthropic(
   return withTimeout(apiCall, config.MAX_TURN_TIMEOUT_MS, "Anthropic response");
 }
 
+export function isWriteTool(toolName: string): boolean {
+  return WRITE_TOOLS.has(toolName);
+}
+
+export function createDryRunToolResult(
+  toolName: string,
+  input: Record<string, unknown>
+): unknown {
+  switch (toolName) {
+    case "create_event":
+      return {
+        id: "dry_run_fake_id",
+        title: input.title,
+        start: { dateTime: input.start_time },
+        end: { dateTime: input.end_time },
+        html_link: "https://calendar.google.com (dry run)",
+      };
+    case "update_event":
+      return {
+        id: input.event_id,
+        title: input.title ?? "(unchanged)",
+        start: input.start_time ? { dateTime: input.start_time } : { dateTime: "(unchanged)" },
+        end: input.end_time ? { dateTime: input.end_time } : { dateTime: "(unchanged)" },
+        html_link: "https://calendar.google.com (dry run)",
+      };
+    case "delete_event":
+      return {
+        deleted: true,
+        event_id: input.event_id,
+      };
+    default:
+      return { error: `Unsupported tool: ${toolName}` };
+  }
+}
+
 export class LlmService {
   private readonly anthropic: Anthropic;
 
@@ -83,6 +128,7 @@ export class LlmService {
     calendarService: CalendarService
   ): Promise<{ text: string; updatedSession: ConversationSession; endCall: boolean }> {
     const turnStartedAt = Date.now();
+    const isFirstTurn = session.history.length === 0;
     const history = [...session.history];
 
     history.push({
@@ -93,7 +139,7 @@ export class LlmService {
     let response = await callAnthropic(this.anthropic, {
       model: MODEL,
       max_tokens: 512,
-      system: buildSystemPrompt(session.timezone),
+      system: buildSystemPrompt(session.timezone, isFirstTurn),
       messages: history as Anthropic.Messages.MessageParam[],
       tools: calendarToolDefinitions as unknown as Anthropic.Messages.Tool[],
     });
@@ -160,7 +206,7 @@ export class LlmService {
       response = await callAnthropic(this.anthropic, {
         model: MODEL,
         max_tokens: 512,
-        system: buildSystemPrompt(session.timezone),
+        system: buildSystemPrompt(session.timezone, isFirstTurn),
         messages: history as Anthropic.Messages.MessageParam[],
         tools: calendarToolDefinitions as unknown as Anthropic.Messages.Tool[],
       });
@@ -215,36 +261,9 @@ export class LlmService {
     };
   }
 
-  private static readonly WRITE_TOOLS = new Set(["create_event", "update_event", "delete_event"]);
-
   private dryRunIntercept(toolName: string, input: Record<string, unknown>): unknown {
     console.log(`[DRY_RUN] ${toolName} called with:`, JSON.stringify(input, null, 2));
-
-    switch (toolName) {
-      case "create_event":
-        return {
-          id: "dry_run_fake_id",
-          title: input.title,
-          start: { dateTime: input.start_time },
-          end: { dateTime: input.end_time },
-          html_link: "https://calendar.google.com (dry run)",
-        };
-      case "update_event":
-        return {
-          id: input.event_id,
-          title: input.title ?? "(unchanged)",
-          start: input.start_time ? { dateTime: input.start_time } : { dateTime: "(unchanged)" },
-          end: input.end_time ? { dateTime: input.end_time } : { dateTime: "(unchanged)" },
-          html_link: "https://calendar.google.com (dry run)",
-        };
-      case "delete_event":
-        return {
-          deleted: true,
-          event_id: input.event_id,
-        };
-      default:
-        return { error: `Unsupported tool: ${toolName}` };
-    }
+    return createDryRunToolResult(toolName, input);
   }
 
   private async executeToolCall(
@@ -253,7 +272,7 @@ export class LlmService {
     phoneNumber: string,
     calendarService: CalendarService
   ): Promise<unknown> {
-    if (config.DRY_RUN && LlmService.WRITE_TOOLS.has(toolName)) {
+    if (config.DRY_RUN && isWriteTool(toolName)) {
       return this.dryRunIntercept(toolName, input);
     }
 

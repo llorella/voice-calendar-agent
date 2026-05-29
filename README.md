@@ -65,6 +65,17 @@ Point these to your public URL (ngrok/cloudflared domain):
 npm run dev
 ```
 
+### Verify
+
+```bash
+npm run typecheck
+npm test
+```
+
+## Demo
+
+For an interview-ready walkthrough, see [DEMO.md](./DEMO.md). It includes the local checklist, a short call script, expected logs, and the operational talking points this project is meant to demonstrate.
+
 ## Stack
 
 | Component | Technology |
